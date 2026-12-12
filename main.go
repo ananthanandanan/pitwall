@@ -43,27 +43,24 @@ func main() {
 		os.Exit(1)
 	}
 	out := bufio.NewWriterSize(os.Stdout, 1<<17)
-	out.WriteString("\x1b[?1049h\x1b[?25l\x1b[2J")
+	out.WriteString("\x1b[?1049h\x1b[?25l\x1b[2J\x1b[?1000h\x1b[?1006h")
 	out.Flush()
 	defer func() {
-		os.Stdout.WriteString("\x1b[0m\x1b[?25h\x1b[?1049l")
+		os.Stdout.WriteString("\x1b[?1006l\x1b[?1000l\x1b[0m\x1b[?25h\x1b[?1049l")
 		restoreTerm(fd, st)
 	}()
 
-	keys := make(chan byte, 32)
+	keys := make(chan key, 32)
 	go func() {
-		buf := make([]byte, 64)
+		buf := make([]byte, 256)
 		for {
 			n, err := os.Stdin.Read(buf)
 			if err != nil {
 				close(keys)
 				return
 			}
-			for _, b := range buf[:n] {
-				if b == 0x1b { // ignore escape sequences (arrows etc.)
-					break
-				}
-				keys <- b
+			for _, k := range parseKeys(buf[:n]) {
+				keys <- k
 			}
 		}
 	}()
@@ -106,38 +103,71 @@ func main() {
 			if !ok {
 				return
 			}
-			switch k {
-			case 'q', 'Q', 3, 4: // q, ctrl-c, ctrl-d
+			if quit := handleKey(app, k, ticker); quit {
 				return
-			case 's', 'S':
-				app.sortMem = !app.sortMem
-				app.prevRank = map[int]int{}
-				app.arrows = map[int]arrow{}
-				app.rank()
-			case 'k', 'K':
-				app.showKernel = !app.showKernel
-				app.rank()
-			case 'p', 'P', ' ':
-				app.paused = !app.paused
-				if app.paused {
-					app.say(cYellow, "VIRTUAL SAFETY CAR · TELEMETRY PAUSED")
-				} else {
-					app.say(cGreen, "VSC ENDING · TELEMETRY RESUMED")
-				}
-			case '+', '=', '-', '_':
-				i := 0
-				for i < len(rates)-1 && rates[i] < app.interval {
-					i++
-				}
-				if k == '+' || k == '=' {
-					i = max(0, i-1) // faster refresh
-				} else {
-					i = min(len(rates)-1, i+1)
-				}
-				app.interval = rates[i]
-				ticker.Reset(app.interval)
 			}
 			draw()
 		}
 	}
+}
+
+func handleKey(app *App, k key, ticker *time.Ticker) (quit bool) {
+	page := max(1, app.towerRows-1)
+	switch k.name {
+	case "q", "Q", "ctrl-c", "ctrl-d":
+		return true
+	case "up", "k":
+		app.moveSel(-1)
+	case "down", "j":
+		app.moveSel(1)
+	case "pgup":
+		app.moveSel(-page)
+	case "pgdn":
+		app.moveSel(page)
+	case "home", "g":
+		app.clearSel()
+	case "end", "G":
+		app.moveSel(len(app.ranked))
+	case "esc":
+		app.clearSel()
+	case "wheelup":
+		app.moveSel(-3)
+	case "wheeldown":
+		app.moveSel(3)
+	case "click":
+		if k.y >= app.towerY0 && k.y < app.towerY0+app.towerRows && k.x >= app.towerX0 && k.x < app.towerX1 {
+			idx := app.off + k.y - app.towerY0
+			if idx < len(app.ranked) {
+				app.selIdx, app.selPID = idx, app.ranked[idx].PID
+			}
+		}
+	case "s", "S":
+		app.sortMem = !app.sortMem
+		app.prevRank = map[int]int{}
+		app.arrows = map[int]arrow{}
+		app.rank()
+	case "t", "T":
+		app.showKernel = !app.showKernel
+		app.rank()
+	case "p", "P", " ":
+		app.paused = !app.paused
+		if app.paused {
+			app.say(cYellow, "VIRTUAL SAFETY CAR · TELEMETRY PAUSED")
+		} else {
+			app.say(cGreen, "VSC ENDING · TELEMETRY RESUMED")
+		}
+	case "+", "=", "-", "_":
+		i := 0
+		for i < len(rates)-1 && rates[i] < app.interval {
+			i++
+		}
+		if k.name == "+" || k.name == "=" {
+			i = max(0, i-1) // faster refresh
+		} else {
+			i = min(len(rates)-1, i+1)
+		}
+		app.interval = rates[i]
+		ticker.Reset(app.interval)
+	}
+	return false
 }

@@ -375,13 +375,14 @@ type Collector struct {
 	fsAt      time.Time
 	fsCache   []FSInfo
 
-	CPUHist []float64
-	RxHist  []float64
-	TxHist  []float64
-	IOHist  []float64
-	PeakCPU float64
-	PeakRx  float64
-	PeakIO  float64
+	CPUHist  []float64
+	CoreHist [][]float64
+	RxHist   []float64
+	TxHist   []float64
+	IOHist   []float64
+	PeakCPU  float64
+	PeakRx   float64
+	PeakIO   float64
 }
 
 const histLen = 600
@@ -494,6 +495,12 @@ func (c *Collector) Sample() Snapshot {
 
 	if !first {
 		c.CPUHist = push(c.CPUHist, s.CPU)
+		if len(c.CoreHist) != len(s.Cores) {
+			c.CoreHist = make([][]float64, len(s.Cores))
+		}
+		for i, v := range s.Cores {
+			c.CoreHist[i] = push(c.CoreHist[i], v)
+		}
 		c.RxHist = push(c.RxHist, s.RxRate)
 		c.TxHist = push(c.TxHist, s.TxRate)
 		c.IOHist = push(c.IOHist, s.ReadRate+s.WriteRate)
@@ -502,4 +509,12 @@ func (c *Collector) Sample() Snapshot {
 		c.PeakIO = max(c.PeakIO, s.ReadRate+s.WriteRate)
 	}
 	return s
+}
+
+func readCmdline(pid int) string {
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
 }

@@ -12,19 +12,24 @@ import (
 // ---------- palette ----------
 
 const (
-	cBG     Color = 0x0a0b0f
+	cBG     Color = 0x0c0d12
 	cRowAlt Color = 0x101118
-	cPanel  Color = 0x16171f
-	cChip   Color = 0x23242e
+	cSel    Color = 0x1c2336
+	cPanel  Color = 0x15171e
+	cChip   Color = 0x252833
+	cBorder Color = 0x2b2e3a
+	cGrid   Color = 0x1d2029
+	cTrack  Color = 0x20232c
 	cRed    Color = 0xe10600
-	cWhite  Color = 0xf4f4f4
-	cGrey   Color = 0x9a9ca6
-	cDim    Color = 0x3c3e4a
+	cWhite  Color = 0xeceef2
+	cGrey   Color = 0x9aa0ad
+	cDim    Color = 0x5a5f70
 	cGreen  Color = 0x00d26a
 	cYellow Color = 0xffd400
 	cOrange Color = 0xff8a00
 	cPurple Color = 0xb13cff
 	cBlue   Color = 0x3aa0ff
+	cTeal   Color = 0x27f4d2
 	cBlack  Color = 0x000000
 )
 
@@ -161,6 +166,15 @@ type App struct {
 	leaderAt   time.Time
 	drsOn      bool
 	topPIDs    map[int]Proc
+
+	// selection / scrolling in the timing tower
+	selPID int // 0 = follow the leader
+	selIdx int
+	off    int
+	phist  map[int][]float64
+
+	// tower geometry from the last draw, for mouse hit-testing
+	towerY0, towerRows, towerX0, towerX1 int
 }
 
 func NewApp(interval time.Duration) *App {
@@ -172,6 +186,7 @@ func NewApp(interval time.Duration) *App {
 		prevRank: map[int]int{},
 		arrows:   map[int]arrow{},
 		topPIDs:  map[int]Proc{},
+		phist:    map[int][]float64{},
 	}
 	return a
 }
@@ -204,12 +219,61 @@ func (a *App) rank() {
 		return ps[i].RSS > ps[j].RSS
 	})
 	a.ranked = ps
+	a.syncSel()
+}
+
+// syncSel keeps the cursor on the same process as ranks change.
+func (a *App) syncSel() {
+	if a.selPID == 0 || len(a.ranked) == 0 {
+		a.selIdx = 0
+		return
+	}
+	for i, p := range a.ranked {
+		if p.PID == a.selPID {
+			a.selIdx = i
+			return
+		}
+	}
+	// selected process is gone: stay on the same row
+	a.selIdx = min(a.selIdx, len(a.ranked)-1)
+	a.selPID = a.ranked[a.selIdx].PID
+}
+
+func (a *App) moveSel(d int) {
+	if len(a.ranked) == 0 {
+		return
+	}
+	a.selIdx = max(0, min(len(a.ranked)-1, a.selIdx+d))
+	a.selPID = a.ranked[a.selIdx].PID
+}
+
+func (a *App) clearSel() { a.selPID, a.selIdx, a.off = 0, 0, 0 }
+
+func (a *App) selected() (Proc, bool) {
+	if a.selIdx < len(a.ranked) {
+		return a.ranked[a.selIdx], true
+	}
+	return Proc{}, false
 }
 
 // Tick collects a new sample and runs race control.
 func (a *App) Tick() {
 	a.snap = a.col.Sample()
 	a.lap++
+	alive := map[int]bool{}
+	for _, p := range a.snap.Procs {
+		alive[p.PID] = true
+		h := append(a.phist[p.PID], p.CPU)
+		if len(h) > 120 {
+			h = h[len(h)-120:]
+		}
+		a.phist[p.PID] = h
+	}
+	for pid := range a.phist {
+		if !alive[pid] {
+			delete(a.phist, pid)
+		}
+	}
 	a.rank()
 
 	// position changes (only among moving cars, so idle shuffles don't spam arrows)

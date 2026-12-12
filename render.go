@@ -10,436 +10,197 @@ import (
 
 const minW, minH = 80, 24
 
+func runeLen(s string) int { return utf8.RuneCountInString(s) }
+
+func trunc(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if runeLen(s) <= n {
+		return s
+	}
+	return string([]rune(s)[:max(0, n-1)]) + "…"
+}
+
 func (a *App) Draw(s *Screen) {
 	s.Clear(cBG)
 	w, h := s.w, s.h
 	if w < minW || h < minH {
 		msg := "BOX BOX · TERMINAL TOO SMALL"
 		need := fmt.Sprintf("need %dx%d, have %dx%d", minW, minH, w, h)
-		s.Text((w-utf8.RuneCountInString(msg))/2, h/2-1, msg, cRed, Keep, true)
+		s.Text((w-runeLen(msg))/2, h/2-1, msg, cRed, Keep, true)
 		s.Text((w-len(need))/2, h/2, need, cGrey, Keep, false)
 		return
 	}
 
 	a.drawHeader(s)
-	a.drawKerb(s, 1)
+	a.drawCards(s, 1)
 
-	rcMsgs := 2
-	if h >= 32 {
-		rcMsgs = 3
-	}
-	if h >= 44 {
-		rcMsgs = 4
-	}
-	rcY := h - 2 - rcMsgs
-	bodyY := 2
-	bodyH := rcY - bodyY
+	bodyY := 5
+	bh := h - 1 - bodyY
+	L := max(40, min(w*42/100, 72))
 
-	L := w * 44 / 100
-	L = max(40, min(L, 64))
-	a.drawTower(s, 0, bodyY, L, bodyH)
-	a.drawRight(s, L+2, bodyY, w-L-3, bodyH)
-	a.drawRaceControl(s, rcY, rcMsgs)
+	cardH := 0
+	if bh >= 26 {
+		cardH = 7
+	}
+	a.drawTower(s, 0, bodyY, L, bh-cardH)
+	if cardH > 0 {
+		a.drawDriver(s, 0, bodyY+bh-cardH, L, cardH)
+	}
+	a.drawRightCol(s, L, bodyY, w-L, bh)
 	a.drawFooter(s, h-1)
 }
 
-// ---------- header ----------
+// ---------- primitives ----------
 
-func (a *App) drawHeader(s *Screen) {
-	w := s.w
-	s.Fill(0, 0, w, 1, cPanel)
-	x := s.Text(0, 0, " ▚▚ PITWALL ", cWhite, cRed, true)
-
-	title := a.host + " GP"
-	if w >= 110 {
-		title = a.host + " GRAND PRIX"
+func box(s *Screen, x, y, w, h int, title string) {
+	if w < 4 || h < 2 {
+		return
 	}
-	x = s.Text(x+1, 0, title, cWhite, Keep, true)
-
-	xr := w
-	xr = s.TextR(xr, 0, " "+time.Now().Format("15:04:05")+" ", cWhite, cChip, true)
-	ft, ffg, fbg := a.flag.chip()
-	segs := []struct {
-		txt  string
-		fg   Color
-		bold bool
-	}{
-		{fmt.Sprintf(" LAP %d ", a.lap), cWhite, true},
-		{" UP " + fmtDur(a.snap.Uptime) + " ", cGrey, false},
+	for i := x + 1; i < x+w-1; i++ {
+		s.Set(i, y, '─', cBorder, Keep, false)
+		s.Set(i, y+h-1, '─', cBorder, Keep, false)
 	}
-	// flag chip always shown
-	xr = s.TextR(xr-1, 0, ft, ffg, fbg, true)
-	for _, sg := range segs {
-		if xr-utf8.RuneCountInString(sg.txt) <= x+1 {
-			break
-		}
-		xr = s.TextR(xr, 0, sg.txt, sg.fg, Keep, sg.bold)
+	for j := y + 1; j < y+h-1; j++ {
+		s.Set(x, j, '│', cBorder, Keep, false)
+		s.Set(x+w-1, j, '│', cBorder, Keep, false)
 	}
-	sub := fmt.Sprintf("  %d CORES · %s", a.snap.NCPU, fmtBytes(a.snap.Mem.Total))
-	if x+utf8.RuneCountInString(sub) < xr-1 {
-		s.Text(x, 0, sub, cGrey, Keep, false)
+	s.Set(x, y, '╭', cBorder, Keep, false)
+	s.Set(x+w-1, y, '╮', cBorder, Keep, false)
+	s.Set(x, y+h-1, '╰', cBorder, Keep, false)
+	s.Set(x+w-1, y+h-1, '╯', cBorder, Keep, false)
+	if title != "" {
+		s.Set(x+2, y, ' ', cWhite, Keep, false)
+		s.Set(x+3, y, '▍', cRed, Keep, false)
+		xx := s.Text(x+4, y, title, cWhite, Keep, true)
+		s.Set(xx, y, ' ', cWhite, Keep, false)
 	}
 }
 
-// red/white kerb that creeps along each lap
-func (a *App) drawKerb(s *Screen, y int) {
-	off := a.lap % 6
-	for x := 0; x < s.w; x++ {
-		c := cRed
-		if ((x+off)/3)%2 == 1 {
-			c = cWhite
-		}
-		s.Set(x, y, '▀', c, cBG, false)
+// text on the right of a box's top border; returns its start column
+func boxRight(s *Screen, x, y, w int, txt string, fg Color, bold bool) int {
+	return s.TextR(x+w-2, y, " "+txt+" ", fg, Keep, bold)
+}
+
+func boxFoot(s *Screen, x, y, w, h int, left, right string) {
+	yy := y + h - 1
+	if left != "" {
+		s.Text(x+2, yy, " "+trunc(left, w-6)+" ", cDim, Keep, false)
+	}
+	if right != "" && runeLen(left)+runeLen(right)+8 < w {
+		s.TextR(x+w-2, yy, " "+right+" ", cDim, Keep, false)
 	}
 }
 
-func section(s *Screen, x, y, w int, title string) {
-	s.Fill(x, y, w, 1, cPanel)
-	s.Set(x, y, '▌', cRed, cPanel, false)
-	s.Text(x+2, y, title, cWhite, cPanel, true)
-}
-
-// ---------- timing tower ----------
-
-func (a *App) drawTower(s *Screen, x0, y0, w, h int) {
-	section(s, x0, y0, w, "TIMING TOWER")
-	mode := "SORT · CPU"
-	if a.sortMem {
-		mode = "SORT · MEM"
-	}
-	s.TextR(x0+w-1, y0, mode, cGrey, Keep, false)
-
-	posX, arrX, barX, codeX, nameX := x0+1, x0+3, x0+5, x0+7, x0+11
-	tyreX := x0 + w - 4
-	memR := tyreX - 1
-	cpuR := memR - 7
-	nameW := cpuR - 7 - nameX
-
-	y := y0 + 1
-	s.Text(posX, y, " P", cDim, Keep, true)
-	s.Text(codeX, y, "DRIVER", cDim, Keep, true)
-	s.TextR(cpuR, y, "CPU", cDim, Keep, true)
-	s.TextR(memR, y, "MEM", cDim, Keep, true)
-	s.Text(tyreX, y, "TYR", cDim, Keep, true)
-
-	rows := h - 2
-	for i := 0; i < rows && i < len(a.ranked); i++ {
-		p := a.ranked[i]
-		yy := y0 + 2 + i
-		bg := cBG
-		if i%2 == 1 {
-			bg = cRowAlt
+// gradient meter: colour by position, so a fuller bar runs hotter
+func meter(s *Screen, x, y, w int, pct float64) {
+	lit := pct / 100 * float64(w)
+	for i := 0; i < w; i++ {
+		c := cTrack
+		if float64(i) < lit-0.3 || (i == 0 && pct >= 0.5) {
+			c = heat(float64(i) / float64(max(1, w-1)) * 100)
 		}
-		s.Fill(x0, yy, w, 1, bg)
-
-		posFg, posBg := cWhite, Keep
-		if i == 0 {
-			posFg, posBg = cBlack, cWhite
-		}
-		s.Text(posX, yy, fmt.Sprintf("%2d", i+1), posFg, posBg, true)
-		if ar, ok := a.arrows[p.PID]; ok {
-			if ar.up {
-				s.Set(arrX, yy, '▲', cGreen, Keep, false)
-			} else {
-				s.Set(arrX, yy, '▼', cRed, Keep, false)
-			}
-		}
-		s.Set(barX, yy, '▌', teamColor(p.User), Keep, false)
-		s.Text(codeX, yy, driverCode(p.Comm), cWhite, Keep, true)
-
-		pid := fmt.Sprint(p.PID)
-		if nameW < 16 {
-			pid = ""
-		}
-		name := p.Comm
-		room := nameW - len(pid) - 1
-		if utf8.RuneCountInString(name) > room {
-			name = string([]rune(name)[:max(0, room-1)]) + "…"
-		}
-		s.Text(nameX, yy, name, cGrey, Keep, false)
-		s.TextR(nameX+nameW, yy, pid, cDim, Keep, false)
-
-		cpuFg := cWhite
-		switch {
-		case i == 0 && !a.sortMem && p.CPU >= 0.1:
-			cpuFg = cPurple
-		case p.CPU < 0.05:
-			cpuFg = cDim
-		}
-		s.TextR(cpuR, yy, fmt.Sprintf("%.1f%%", p.CPU), cpuFg, Keep, true)
-		memFg := cGrey
-		if i == 0 && a.sortMem {
-			memFg = cPurple
-		}
-		s.TextR(memR, yy, fmtBytes(p.RSS), memFg, Keep, a.sortMem)
-
-		letter, tc := compound(p.Age)
-		s.Text(tyreX, yy, "("+letter+")", tc, Keep, true)
+		s.Set(x+i, y, '■', c, Keep, false)
 	}
-}
-
-// ---------- right column ----------
-
-func (a *App) drawRight(s *Screen, x, y, w, h int) {
-	sn := a.snap
-	const fixed = 13
-	extra := h - fixed
-	coreRows := 0
-	if n := len(sn.Cores); n > 0 && extra-(n+1) >= 8 {
-		coreRows = n + 1
-	}
-	gh := max(2, extra-coreRows)
-
-	row := y
-	section(s, x, row, w, "TELEMETRY · THROTTLE")
-	s.TextR(x+w-1, row, fmt.Sprintf("CPU %5.1f%%", sn.CPU), heat(sn.CPU), Keep, true)
-	row++
-
-	a.drawShiftLights(s, x, row, w)
-	row++
-
-	brailleArea(s, x, row, w, gh, a.col.CPUHist)
-	row += gh
-
-	a.drawTyres(s, x, row, w)
-	row += 3
-
-	if coreRows > 0 {
-		section(s, x, row, w, "CORE SECTORS")
-		row++
-		for i, v := range sn.Cores {
-			gauge(s, x, row, w, fmt.Sprintf("C%d", i), v, "")
-			row++
-		}
-	}
-
-	section(s, x, row, w, "POWER UNIT")
-	s.TextR(x+w-1, row, fmt.Sprintf("%d TASKS · %d RUN", sn.Tasks, sn.Running), cGrey, Keep, false)
-	row++
-	m := sn.Mem
-	gauge(s, x, row, w, "MEM", pctOf(m.Used(), m.Total), fmtBytes(m.Used())+"/"+fmtBytes(m.Total))
-	row++
-	gauge(s, x, row, w, "SWAP", pctOf(m.SwapUsed(), m.SwapTotal), fmtBytes(m.SwapUsed())+"/"+fmtBytes(m.SwapTotal))
-	row++
-	if len(sn.FS) > 0 {
-		f := sn.FS[0]
-		gauge(s, x, row, w, "DISK", f.Pct(), fmtBytes(f.Used)+"/"+fmtBytes(f.Total))
-	}
-	row++
-
-	section(s, x, row, w, "SPEED TRAP")
-	if a.drsOn {
-		s.TextR(x+w-1, row, " DRS ", cBlack, cGreen, true)
-	} else {
-		s.TextR(x+w-1, row, " DRS ", cDim, cChip, true)
-	}
-	if sn.TopIface != "" {
-		s.TextR(x+w-7, row, strings.ToUpper(sn.TopIface), cGrey, Keep, false)
-	}
-	row++
-	sparkRow(s, x, row, w, "RX ↓", fmtRate(sn.RxRate), a.col.RxHist, 64<<10, cBlue)
-	row++
-	sparkRow(s, x, row, w, "TX ↑", fmtRate(sn.TxRate), a.col.TxHist, 64<<10, 0x27f4d2)
-	row++
-	sparkRow(s, x, row, w, "I/O", fmtRate(sn.ReadRate+sn.WriteRate), a.col.IOHist, 256<<10, cOrange)
-}
-
-// steering-wheel rev lights driven by load average per core
-func (a *App) drawShiftLights(s *Screen, x, y, w int) {
-	sn := a.snap
-	ratio := 0.0
-	if sn.NCPU > 0 {
-		ratio = sn.Load[0] / float64(sn.NCPU)
-	}
-	lit := int(math.Round(ratio * 10)) // 10 LEDs = 100% of cores busy, 15 = 150%
-	load := fmt.Sprintf("%.2f %.2f %.2f", sn.Load[0], sn.Load[1], sn.Load[2])
-	step := 1
-	if w >= 4+30+1+5+len(load) {
-		step = 2
-		load = "LOAD " + load
-	}
-	xx := s.Text(x, y, "RPM ", cGrey, Keep, true)
-	for i := 0; i < 15; i++ {
-		c := cDim
-		if i < lit {
-			switch {
-			case i < 5:
-				c = cGreen
-			case i < 10:
-				c = cRed
-			default:
-				c = cPurple
-			}
-		}
-		s.Set(xx+i*step, y, '●', c, Keep, false)
-	}
-	s.TextR(x+w, y, load, cGrey, Keep, false)
-}
-
-// four "tyres" = CPU cores (grouped into quarters when there are more than 4)
-func (a *App) drawTyres(s *Screen, x, y, w int) {
-	cores := a.snap.Cores
-	var t [4]float64
-	n := len(cores)
-	if n > 0 {
-		if n >= 4 {
-			var cnt [4]int
-			for i, v := range cores {
-				t[i*4/n] += v
-				cnt[i*4/n]++
-			}
-			for g := range t {
-				if cnt[g] > 0 {
-					t[g] /= float64(cnt[g])
-				}
-			}
-		} else {
-			for g := range t {
-				t[g] = cores[g%n]
-			}
-		}
-	}
-	tyre := func(xx, yy int, label string, v float64, mirror bool) {
-		c := heat(v)
-		val := fmt.Sprintf("%3.0f%%", v)
-		if !mirror {
-			xx = s.Text(xx, yy, label+" ", cGrey, Keep, true)
-			xx = s.Text(xx, yy, "▐███▌", c, Keep, false)
-			s.Text(xx+1, yy, val, c, Keep, true)
-		} else {
-			xx = s.Text(xx, yy, val, c, Keep, true)
-			xx = s.Text(xx+1, yy, "▐███▌", c, Keep, false)
-			s.Text(xx+1, yy, label, cGrey, Keep, true)
-		}
-	}
-	const tw = 2 + 1 + 5 + 1 + 4 // label, gap, tyre, gap, value
-	axle := func(yy int) {
-		for xx := x + tw + 1; xx < x+w-tw-1; xx++ {
-			s.Set(xx, yy, '━', cDim, Keep, false)
-		}
-	}
-	tyre(x, y, "FL", t[0], false)
-	axle(y)
-	tyre(x+w-tw, y, "FR", t[1], true)
-
-	b := a.snap.Breakdown
-	mid := fmt.Sprintf("USR %.0f%%  SYS %.0f%%  IOW %.0f%%  STL %.0f%%", b[0], b[1], b[2], b[3])
-	if len(mid) > w {
-		mid = fmt.Sprintf("U%.0f S%.0f IO%.0f ST%.0f", b[0], b[1], b[2], b[3])
-	}
-	s.Text(x+(w-len(mid))/2, y+1, mid, cGrey, Keep, false)
-
-	tyre(x, y+2, "RL", t[2], false)
-	axle(y + 2)
-	tyre(x+w-tw, y+2, "RR", t[3], true)
-}
-
-func gauge(s *Screen, x, y, w int, label string, p float64, detail string) {
-	s.Text(x, y, label, cGrey, Keep, true)
-	txt := fmt.Sprintf("%s %3.0f%%", detail, p)
-	if detail == "" {
-		txt = fmt.Sprintf("%3.0f%%", p)
-	}
-	bw := w - 5 - len(txt) - 1
-	lit := int(p/100*float64(bw) + 0.5)
-	for i := 0; i < bw; i++ {
-		c := cDim
-		if i < lit {
-			c = heat(float64(i) / float64(bw) * 100)
-		}
-		s.Set(x+5+i, y, '━', c, Keep, false)
-	}
-	s.TextR(x+w, y, txt, cWhite, Keep, false)
 }
 
 var sparks = []rune("▁▂▃▄▅▆▇█")
 
-func sparkRow(s *Screen, x, y, w int, label, value string, hist []float64, floor float64, c Color) {
-	s.Text(x, y, label, cGrey, Keep, true)
-	s.TextR(x+w, y, value, cWhite, Keep, true)
-	sw := w - 5 - 11
-	if sw <= 0 {
-		return
-	}
+func sparkline(s *Screen, x, y, w int, hist []float64, floor float64, c Color) {
 	data := hist
-	if len(data) > sw {
-		data = data[len(data)-sw:]
+	if len(data) > w {
+		data = data[len(data)-w:]
 	}
 	peak := floor
 	for _, v := range data {
 		peak = max(peak, v)
 	}
-	start := x + 5 + sw - len(data)
-	for i := x + 5; i < start; i++ {
-		s.Set(i, y, '▁', cDim, Keep, false)
+	start := x + w - len(data)
+	for i := x; i < start; i++ {
+		s.Set(i, y, '▁', cTrack, Keep, false)
 	}
 	for i, v := range data {
-		idx := int(v / peak * float64(len(sparks)-1))
+		idx := min(int(v/peak*float64(len(sparks)-1)+0.5), len(sparks)-1)
 		fg := c
-		if v < 1 {
-			fg = cDim
+		if idx == 0 {
+			fg = cTrack
 		}
-		s.Set(start+i, y, sparks[min(idx, len(sparks)-1)], fg, Keep, false)
+		s.Set(start+i, y, sparks[idx], fg, Keep, false)
 	}
 }
 
-// filled braille "speed trace", newest sample on the right
-func brailleArea(s *Screen, x, y, w, h int, hist []float64) {
-	dotsW, dotsH := w*2, h*4
-	data := hist
-	if len(data) > dotsW {
-		data = data[len(data)-dotsW:]
-	}
-	offset := dotsW - len(data)
-	peak := 0.0
-	for _, v := range data {
-		peak = max(peak, v)
-	}
-	scale := 100.0
-	for _, t := range []float64{10, 25, 50} {
-		if peak <= t*0.9 {
-			scale = t
-			break
+// brailleFill draws filled columns (one value 0..1 per dot column, 2 per cell).
+// up fills from the bottom, otherwise from the top. Empty cells are left alone.
+func brailleFill(s *Screen, x, y, w, h int, frac []float64, up bool, col func(cy int) Color) {
+	dotsH := h * 4
+	fill := make([]int, w*2)
+	off := len(fill) - len(frac)
+	for i, f := range frac {
+		if off+i < 0 {
+			continue
 		}
-	}
-	fill := make([]int, dotsW)
-	for i, v := range data {
-		f := int(math.Round(v / scale * float64(dotsH)))
-		if v > 0.5 && f == 0 {
-			f = 1
+		n := int(math.Round(f * float64(dotsH)))
+		if f > 0.004 && n == 0 {
+			n = 1
 		}
-		fill[offset+i] = min(f, dotsH)
+		fill[off+i] = min(n, dotsH)
 	}
 	left := [4]rune{0x01, 0x02, 0x04, 0x40}
 	right := [4]rune{0x08, 0x10, 0x20, 0x80}
 	for cy := 0; cy < h; cy++ {
-		rowPct := (1 - float64(cy)/float64(h)) * scale
-		col := heat(rowPct)
 		for cx := 0; cx < w; cx++ {
 			var bits rune
 			for r := 0; r < 4; r++ {
-				fromBottom := dotsH - 1 - (cy*4 + r)
-				if fill[cx*2] > fromBottom {
+				gr := cy*4 + r
+				on := func(n int) bool {
+					if up {
+						return gr >= dotsH-n
+					}
+					return gr < n
+				}
+				if on(fill[cx*2]) {
 					bits |= left[r]
 				}
-				if fill[cx*2+1] > fromBottom {
+				if on(fill[cx*2+1]) {
 					bits |= right[r]
 				}
 			}
-			switch {
-			case bits != 0:
-				s.Set(x+cx, y+cy, 0x2800+bits, col, Keep, false)
-			case cy == h-1:
-				s.Set(x+cx, y+cy, '⣀', cDim, Keep, false)
-			case cy == h/2 && cx%4 == 0:
-				s.Set(x+cx, y+cy, '·', cDim, Keep, false)
+			if bits != 0 {
+				s.Set(x+cx, y+cy, 0x2800+bits, col(cy), Keep, false)
 			}
 		}
 	}
-	s.TextR(x+w, y, fmt.Sprintf("%.0f%%", scale), cDim, Keep, false)
 }
 
-// ---------- race control + footer ----------
+func tail(h []float64, n int) []float64 {
+	if len(h) > n {
+		return h[len(h)-n:]
+	}
+	return h
+}
+
+// pick a tidy scale ceiling for percentage graphs
+func pctScale(data ...[]float64) float64 {
+	peak := 0.0
+	for _, d := range data {
+		for _, v := range d {
+			peak = max(peak, v)
+		}
+	}
+	for _, t := range []float64{10, 25, 50} {
+		if peak <= t*0.9 {
+			return t
+		}
+	}
+	return 100
+}
+
+func gridRow(s *Screen, x, y, w int, ch rune) {
+	for i := 0; i < w; i++ {
+		s.Set(x+i, y, ch, cGrid, Keep, false)
+	}
+}
 
 func sectorColor(v, purple, green, yellow float64) Color {
 	switch {
@@ -453,60 +214,687 @@ func sectorColor(v, purple, green, yellow float64) Color {
 	return cRed
 }
 
-func (a *App) drawRaceControl(s *Screen, y, n int) {
-	section(s, 0, y, s.w, "RACE CONTROL")
-	sn := a.snap
-	memPct := pctOf(sn.Mem.Used(), sn.Mem.Total)
-	io := (sn.ReadRate + sn.WriteRate) / (1 << 20)
-	chips := []struct {
-		txt string
-		c   Color
-	}{
-		{fmt.Sprintf(" S1 CPU %.0f%% ", sn.CPU), sectorColor(sn.CPU, 20, 60, 85)},
-		{fmt.Sprintf(" S2 MEM %.0f%% ", memPct), sectorColor(memPct, 20, 60, 85)},
-		{fmt.Sprintf(" S3 I/O %s ", fmtRate(sn.ReadRate+sn.WriteRate)), sectorColor(io, 1, 20, 100)},
+func fmtAge(sec float64) string {
+	t := int(sec)
+	switch {
+	case t < 60:
+		return fmt.Sprintf("%ds", t)
+	case t < 3600:
+		return fmt.Sprintf("%dm", t/60)
+	case t < 86400:
+		return fmt.Sprintf("%dh%02dm", t/3600, t/60%60)
 	}
-	xr := s.w - 1
-	for i := len(chips) - 1; i >= 0; i-- {
-		fg := cBlack
-		if chips[i].c == cPurple || chips[i].c == cRed {
-			fg = cWhite
+	return fmt.Sprintf("%dd%dh", t/86400, t/3600%24)
+}
+
+func fmtSpan(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	return fmt.Sprintf("%dm", int(d.Minutes()))
+}
+
+// ---------- header ----------
+
+func (a *App) drawHeader(s *Screen) {
+	w := s.w
+	s.Fill(0, 0, w, 1, cPanel)
+	x := s.Text(0, 0, " ▚▚ PITWALL ", cWhite, cRed, true)
+	x = s.Text(x+2, 0, a.host+" GRAND PRIX", cWhite, Keep, true)
+
+	xr := s.TextR(w-1, 0, time.Now().Format("15:04:05"), cWhite, Keep, true)
+	ft, ffg, fbg := a.flag.chip()
+	xr = s.TextR(xr-2, 0, ft, ffg, fbg, true)
+	if a.paused {
+		xr = s.TextR(xr-1, 0, " PAUSED ", cBlack, cYellow, true)
+	}
+	for _, t := range []string{fmt.Sprintf("LAP %d", a.lap), "UP " + fmtAge(a.snap.Uptime)} {
+		if xr-runeLen(t)-3 <= x+2 {
+			break
 		}
-		xr = s.TextR(xr, y, chips[i].txt, fg, chips[i].c, true) - 1
+		xr = s.TextR(xr-3, 0, t, cGrey, Keep, false)
+	}
+	sub := fmt.Sprintf("%d cores · %s ram", a.snap.NCPU, fmtBytes(a.snap.Mem.Total))
+	if x+3+runeLen(sub) < xr-3 {
+		s.Text(x+3, 0, sub, cDim, Keep, false)
+	}
+}
+
+// ---------- stat cards ----------
+
+func (a *App) drawCards(s *Screen, y int) {
+	sn := a.snap
+	m := sn.Mem
+	memPct := pctOf(m.Used(), m.Total)
+	var fs FSInfo
+	if len(sn.FS) > 0 {
+		fs = sn.FS[0]
+	}
+	io := sn.ReadRate + sn.WriteRate
+	netDot := cBlue
+	if a.drsOn {
+		netDot = cGreen
+	}
+	iface := strings.ToLower(sn.TopIface)
+	if iface == "" {
+		iface = "net"
+	}
+	var netHist []float64
+	for i := range a.col.RxHist {
+		netHist = append(netHist, a.col.RxHist[i]+a.col.TxHist[i])
 	}
 
-	for i := 0; i < n && i < len(a.rc); i++ {
+	type card struct {
+		dot         Color
+		short, long string
+		value       string
+		vfg         Color
+		subs        []string // longest first; the first that fits is used
+		pct         float64
+		spark       []float64
+	}
+	cards := []card{
+		{sectorColor(sn.CPU, 20, 60, 85), "CPU", "S1 · THROTTLE · CPU",
+			fmt.Sprintf("%.1f%%", sn.CPU), heat(sn.CPU),
+			[]string{fmt.Sprintf("load %.2f %.2f %.2f", sn.Load[0], sn.Load[1], sn.Load[2]), fmt.Sprintf("load %.2f", sn.Load[0])},
+			sn.CPU, nil},
+		{sectorColor(memPct, 20, 60, 85), "MEMORY", "S2 · ERS · MEMORY",
+			fmtBytes(m.Used()) + " / " + fmtBytes(m.Total), cWhite,
+			[]string{fmt.Sprintf("%.0f%% · swap %s", memPct, fmtBytes(m.SwapUsed())), fmt.Sprintf("%.0f%%", memPct)},
+			memPct, nil},
+		{sectorColor(fs.Pct(), 20, 60, 85), "DISK " + fs.Mount, "S3 · FUEL · DISK " + fs.Mount,
+			fmtBytes(fs.Used) + " / " + fmtBytes(fs.Total), cWhite,
+			[]string{fmt.Sprintf("%.0f%% · io %s", fs.Pct(), fmtRate(io)), fmt.Sprintf("%.0f%%", fs.Pct())},
+			fs.Pct(), nil},
+		{netDot, "NETWORK", "SPEED TRAP · NETWORK",
+			"↓" + fmtRate(sn.RxRate) + " ↑" + fmtRate(sn.TxRate), cWhite,
+			[]string{iface},
+			0, netHist},
+	}
+
+	cw := s.w / len(cards)
+	for i, c := range cards {
+		x := i * cw
+		ww := cw
+		if i == len(cards)-1 {
+			ww = s.w - x
+		}
+		box(s, x, y, ww, 4, "")
+		title := c.long
+		if runeLen(title)+8 > ww {
+			title = c.short
+		}
+		tx := s.Text(x+2, y, " ", cWhite, Keep, false)
+		tx = s.Text(tx, y, "●", c.dot, Keep, false)
+		tx = s.Text(tx, y, " ", cWhite, Keep, false)
+		tx = s.Text(tx, y, title, cGrey, Keep, true)
+		s.Text(tx, y, " ", cWhite, Keep, false)
+
+		ix, iw := x+2, ww-4
+		vx := s.Text(ix, y+1, trunc(c.value, iw), c.vfg, Keep, true)
+		for _, sub := range c.subs {
+			if vx+2+runeLen(sub) <= ix+iw {
+				s.TextR(ix+iw, y+1, sub, cDim, Keep, false)
+				break
+			}
+		}
+		if c.spark != nil {
+			sparkline(s, ix, y+2, iw, c.spark, 64<<10, cBlue)
+		} else {
+			meter(s, ix, y+2, iw, c.pct)
+		}
+	}
+}
+
+// ---------- timing tower ----------
+
+func (a *App) drawTower(s *Screen, x, y, w, h int) {
+	box(s, x, y, w, h, "TIMING TOWER")
+	cpuC, memC := cWhite, cDim
+	if a.sortMem {
+		cpuC, memC = cDim, cWhite
+	}
+	xr := boxRight(s, x, y, w, "MEM", memC, true)
+	xr = s.TextR(xr, y, "·", cDim, Keep, false)
+	xr = s.TextR(xr, y, " CPU ", cpuC, Keep, true)
+	s.TextR(xr, y, " sort", cDim, Keep, false)
+
+	ix, iw := x+1, w-2
+	iy := y + 1
+	rows := h - 3
+	if rows < 1 {
+		return
+	}
+
+	posX, arrX, barX, codeX, nameX := ix+1, ix+4, ix+5, ix+7, ix+11
+	end := ix + iw - 1
+	tyreX := end - 3
+	memR := tyreX - 1
+	cpuR := memR - 7
+	barW := 0
+	if iw >= 58 {
+		barW = 8
+	}
+	nameEnd := cpuR - 7
+	if barW > 0 {
+		nameEnd = cpuR - 7 - barW - 1
+	}
+	showPID := nameEnd-nameX >= 22
+
+	s.Text(posX, iy, "POS", cDim, Keep, false)
+	s.Text(codeX, iy, "DRIVER", cDim, Keep, false)
+	if showPID {
+		s.TextR(nameEnd, iy, "PID", cDim, Keep, false)
+	}
+	s.TextR(cpuR, iy, "CPU", cDim, Keep, false)
+	s.TextR(memR, iy, "MEM", cDim, Keep, false)
+	s.Text(tyreX, iy, "TYR", cDim, Keep, false)
+
+	// keep the cursor on screen
+	if a.selPID == 0 {
+		a.off = 0
+	} else {
+		if a.selIdx < a.off {
+			a.off = a.selIdx
+		}
+		if a.selIdx >= a.off+rows {
+			a.off = a.selIdx - rows + 1
+		}
+	}
+	a.off = max(0, min(a.off, len(a.ranked)-rows))
+	a.towerY0, a.towerRows, a.towerX0, a.towerX1 = iy+1, rows, ix, ix+iw
+
+	shown := 0
+	for r := 0; r < rows; r++ {
+		idx := a.off + r
+		if idx >= len(a.ranked) {
+			break
+		}
+		shown++
+		p := a.ranked[idx]
+		yy := iy + 1 + r
+		sel := a.selPID != 0 && idx == a.selIdx
+		bg := cBG
+		if sel {
+			bg = cSel
+		} else if r%2 == 1 {
+			bg = cRowAlt
+		}
+		s.Fill(ix, yy, iw, 1, bg)
+		if sel {
+			s.Set(ix, yy, '▎', cRed, Keep, false)
+		}
+
+		pfg, pbg := cWhite, cChip
+		if idx == 0 {
+			pfg, pbg = cBlack, cWhite
+		}
+		s.Text(posX, yy, fmt.Sprintf("%2d ", idx+1), pfg, pbg, true)
+		if ar, ok := a.arrows[p.PID]; ok {
+			if ar.up {
+				s.Set(arrX, yy, '▴', cGreen, Keep, true)
+			} else {
+				s.Set(arrX, yy, '▾', cRed, Keep, true)
+			}
+		}
+		s.Set(barX, yy, '▌', teamColor(p.User), Keep, false)
+		codeFg := cWhite
+		if sel {
+			codeFg = 0xffffff
+		}
+		s.Text(codeX, yy, driverCode(p.Comm), codeFg, Keep, true)
+
+		nameW := nameEnd - nameX
+		if showPID {
+			pid := fmt.Sprint(p.PID)
+			s.TextR(nameEnd, yy, pid, cDim, Keep, false)
+			nameW -= 8
+		}
+		nfg := cGrey
+		if sel {
+			nfg = cWhite
+		}
+		s.Text(nameX, yy, trunc(p.Comm, nameW), nfg, Keep, false)
+
+		if barW > 0 {
+			meter(s, cpuR-6-barW-1, yy, barW, min(100, p.CPU))
+		}
+		cpuFg := cWhite
+		switch {
+		case idx == 0 && !a.sortMem && p.CPU >= 0.1:
+			cpuFg = cPurple
+		case p.CPU < 0.05:
+			cpuFg = cDim
+		}
+		s.TextR(cpuR, yy, fmt.Sprintf("%.1f%%", p.CPU), cpuFg, Keep, true)
+		memFg := cGrey
+		if idx == 0 && a.sortMem {
+			memFg = cPurple
+		}
+		s.TextR(memR, yy, fmtBytes(p.RSS), memFg, Keep, a.sortMem)
+
+		letter, tc := compound(p.Age)
+		s.Text(tyreX, yy, " "+letter+" ", cBlack, tc, true)
+	}
+
+	left := fmt.Sprintf("%d–%d of %d", a.off+min(1, shown), a.off+shown, len(a.ranked))
+	hint := "↑↓ select"
+	if a.selPID != 0 {
+		hint = "esc leader"
+	}
+	boxFoot(s, x, y, w, h, left, hint)
+}
+
+// ---------- driver card (selected process) ----------
+
+var stateNames = map[byte]string{
+	'R': "running", 'S': "sleeping", 'D': "disk wait", 'Z': "zombie",
+	'T': "stopped", 't': "traced", 'I': "idle", 'X': "dead",
+}
+
+func (a *App) drawDriver(s *Screen, x, y, w, h int) {
+	p, ok := a.selected()
+	title := "DRIVER"
+	if a.selPID == 0 {
+		title = "DRIVER · RACE LEADER"
+	}
+	box(s, x, y, w, h, title)
+	if !ok || h < 4 {
+		return
+	}
+	ix, iw, iy := x+2, w-4, y+1
+
+	xx := s.Text(ix, iy, " "+driverCode(p.Comm)+" ", cBlack, teamColor(p.User), true)
+	xx = s.Text(xx+1, iy, trunc(p.Comm, iw/2), cWhite, Keep, true)
+	s.Text(xx+1, iy, fmt.Sprintf("#%d", p.PID), cDim, Keep, false)
+	letter, tc := compound(p.Age)
+	xr := s.TextR(ix+iw, iy, fmtAge(p.Age)+" stint", cGrey, Keep, false)
+	s.TextR(xr-1, iy, " "+letter+" ", cBlack, tc, true)
+
+	st := stateNames[p.State]
+	if st == "" {
+		st = string(p.State)
+	}
+	if h-2 >= 2 {
+		s.Text(ix, iy+1, trunc(fmt.Sprintf("team %s · %s · %d threads", p.User, st, p.Threads), iw), cGrey, Keep, false)
+	}
+	if h-2 >= 3 {
+		cmd := readCmdline(p.PID)
+		if cmd == "" {
+			cmd = "[" + p.Comm + "]"
+		}
+		s.Text(ix, iy+2, trunc(cmd, iw), cDim, Keep, false)
+	}
+	if h-2 >= 4 {
+		val := fmt.Sprintf("%5.1f%%", p.CPU)
+		s.Text(ix, iy+3, "CPU", cGrey, Keep, true)
+		sparkline(s, ix+5, iy+3, iw-5-len(val)-1, a.phist[p.PID], 5, cPurple)
+		s.TextR(ix+iw, iy+3, val, cWhite, Keep, true)
+	}
+	if h-2 >= 5 {
+		mp := pctOf(p.RSS, a.snap.Mem.Total)
+		val := fmt.Sprintf("%s %4.1f%%", fmtBytes(p.RSS), mp)
+		s.Text(ix, iy+4, "MEM", cGrey, Keep, true)
+		meter(s, ix+5, iy+4, iw-5-len(val)-1, mp)
+		s.TextR(ix+iw, iy+4, val, cWhite, Keep, true)
+	}
+}
+
+// ---------- right column ----------
+
+func (a *App) drawRightCol(s *Screen, x, y, w, h int) {
+	rc := max(4, min(h/4, 10))
+	tyreH := 7
+	if h < 22 {
+		tyreH = 5
+	}
+	avail := h - tyreH - rc
+	tele, cores := avail, 0
+	if avail >= 20 && len(a.snap.Cores) > 0 {
+		tele = avail * 55 / 100
+		cores = avail - tele
+	}
+	row := y
+	a.drawTelemetry(s, x, row, w, tele)
+	row += tele
+	if cores > 0 {
+		a.drawCoreTraces(s, x, row, w, cores)
+		row += cores
+	}
+	if w >= 84 {
+		tw := max(44, w*45/100)
+		a.drawTyres(s, x, row, tw, tyreH)
+		a.drawSpeedTrap(s, x+tw, row, w-tw, tyreH)
+	} else {
+		a.drawTyres(s, x, row, w, tyreH)
+	}
+	row += tyreH
+	a.drawRaceControl(s, x, row, w, y+h-row)
+}
+
+func (a *App) drawTelemetry(s *Screen, x, y, w, h int) {
+	sn := a.snap
+	title := "TELEMETRY · CPU TRACE"
+	if w < 60 {
+		title = "TELEMETRY"
+	}
+	box(s, x, y, w, h, title)
+	titleEnd := x + 5 + runeLen(title)
+
+	xr := boxRight(s, x, y, w, fmt.Sprintf("%.1f%%", sn.CPU), heat(sn.CPU), true)
+
+	// steering-wheel rev lights: 10 LEDs = load equal to core count, 15 = 150%
+	ratio := 0.0
+	if sn.NCPU > 0 {
+		ratio = sn.Load[0] / float64(sn.NCPU)
+	}
+	lit := int(math.Round(ratio * 10))
+	step := 1
+	if w >= 76 {
+		step = 2
+	}
+	ledW := 15*step - (step - 1)
+	lx := xr - 1 - ledW
+	if lx-5 > titleEnd {
+		s.Text(lx-5, y, " RPM ", cDim, Keep, true)
+		for i := 0; i < 15; i++ {
+			c := cTrack
+			if i < lit {
+				switch {
+				case i < 5:
+					c = cGreen
+				case i < 10:
+					c = cRed
+				default:
+					c = cPurple
+				}
+			}
+			s.Set(lx+i*step, y, '●', c, Keep, false)
+			if step == 2 && i < 14 {
+				s.Set(lx+i*step+1, y, ' ', cWhite, Keep, false)
+			}
+		}
+		s.Set(lx+ledW, y, ' ', cWhite, Keep, false)
+	}
+
+	ix, iy, iw, ih := x+1, y+1, w-2, h-2
+	if ih < 2 {
+		return
+	}
+	const gut = 6
+	pw := iw - gut - 1
+	data := tail(a.col.CPUHist, pw*2)
+	scale := pctScale(data)
+	gx := ix + gut
+	gridRow(s, gx, iy, pw, '┈')
+	gridRow(s, gx, iy+ih/2, pw, '┈')
+	gridRow(s, gx, iy+ih-1, pw, '⣀')
+	s.TextR(gx-1, iy, fmt.Sprintf("%.0f%%", scale), cDim, Keep, false)
+	if ih >= 4 {
+		s.TextR(gx-1, iy+ih/2, fmt.Sprintf("%.0f%%", scale/2), cDim, Keep, false)
+	}
+	s.TextR(gx-1, iy+ih-1, "0%", cDim, Keep, false)
+
+	frac := make([]float64, len(data))
+	for i, v := range data {
+		frac[i] = v / scale
+	}
+	brailleFill(s, gx, iy, pw, ih, frac, true, func(cy int) Color {
+		return heat((1 - (float64(cy)+0.5)/float64(ih)) * scale)
+	})
+
+	b := sn.Breakdown
+	foot := fmt.Sprintf("usr %.0f%%  sys %.0f%%  iowait %.0f%%  steal %.0f%%", b[0], b[1], b[2], b[3])
+	if runeLen(foot)+6 > w {
+		foot = fmt.Sprintf("usr %.0f · sys %.0f · io %.0f · st %.0f", b[0], b[1], b[2], b[3])
+	}
+	boxFoot(s, x, y, w, h, foot, fmtSpan(a.interval*time.Duration(pw*2))+" → now")
+}
+
+func (a *App) drawCoreTraces(s *Screen, x, y, w, h int) {
+	box(s, x, y, w, h, "CORE TRACES")
+	cores := a.snap.Cores
+	n := len(cores)
+	ix, iy, iw, ih := x+2, y+1, w-4, h-2
+	cols := min(n, max(1, (iw+2)/24))
+	rows := (n + cols - 1) / cols
+	ch := ih / rows
+	if ch < 3 {
+		for i := 0; i < n && i < ih; i++ {
+			s.Text(ix, iy+i, fmt.Sprintf("C%-2d", i), cGrey, Keep, true)
+			val := fmt.Sprintf("%3.0f%%", cores[i])
+			meter(s, ix+4, iy+i, iw-4-len(val)-1, cores[i])
+			s.TextR(ix+iw, iy+i, val, heat(cores[i]), Keep, true)
+		}
+		return
+	}
+	cw := (iw - 2*(cols-1)) / cols
+	var hists [][]float64
+	for i := 0; i < n && i < len(a.col.CoreHist); i++ {
+		hists = append(hists, tail(a.col.CoreHist[i], cw*2))
+	}
+	scale := pctScale(hists...)
+	boxRight(s, x, y, w, fmt.Sprintf("scale %.0f%%", scale), cDim, false)
+	for i := 0; i < n; i++ {
+		cx := ix + (i%cols)*(cw+2)
+		cy := iy + (i/cols)*ch
+		s.Text(cx, cy, fmt.Sprintf("CORE %d", i), cGrey, Keep, true)
+		s.TextR(cx+cw, cy, fmt.Sprintf("%.0f%%", cores[i]), heat(cores[i]), Keep, true)
+		gh := ch - 1
+		if i/cols < rows-1 {
+			gh-- // gap between grid rows
+		}
+		gridRow(s, cx, cy+gh, cw, '⣀')
+		if i < len(hists) {
+			frac := make([]float64, len(hists[i]))
+			for j, v := range hists[i] {
+				frac[j] = v / scale
+			}
+			brailleFill(s, cx, cy+1, cw, gh, frac, true, func(r int) Color {
+				return heat((1 - (float64(r)+0.5)/float64(gh)) * scale)
+			})
+		}
+	}
+}
+
+// four tyres = CPU cores (grouped into quarters on bigger machines)
+func (a *App) tyreTemps() [4]float64 {
+	var t [4]float64
+	cores := a.snap.Cores
+	n := len(cores)
+	if n == 0 {
+		return t
+	}
+	if n < 4 {
+		for g := range t {
+			t[g] = cores[g%n]
+		}
+		return t
+	}
+	var cnt [4]int
+	for i, v := range cores {
+		t[i*4/n] += v
+		cnt[i*4/n]++
+	}
+	for g := range t {
+		t[g] /= float64(cnt[g])
+	}
+	return t
+}
+
+func (a *App) drawTyres(s *Screen, x, y, w, h int) {
+	title := "TYRES · CPU CORES"
+	if w < 44 {
+		title = "TYRES"
+	}
+	box(s, x, y, w, h, title)
+	n := a.snap.NCPU
+	if n > 4 {
+		boxRight(s, x, y, w, fmt.Sprintf("%d cores · %d/tyre", n, (n+3)/4), cDim, false)
+	} else {
+		boxRight(s, x, y, w, fmt.Sprintf("%d cores", n), cDim, false)
+	}
+	t := a.tyreTemps()
+	avg, peak := 0.0, 0.0
+	for _, v := range a.snap.Cores {
+		avg += v
+		peak = max(peak, v)
+	}
+	if n > 0 {
+		avg /= float64(n)
+	}
+	ix, iy, iw, ih := x+2, y+1, w-4, h-2
+	axleC := Color(0x3a3e4c)
+
+	if ih >= 5 {
+		// rounded 5x2 tyres with an H-shaped chassis between them
+		tyre := func(tx, ty int, v float64) {
+			c := heat(v)
+			s.Text(tx, ty, "▗███▖", c, Keep, false)
+			s.Text(tx, ty+1, "▝███▘", c, Keep, false)
+		}
+		lt, rt := ix+5, ix+iw-10
+		for i, pos := range [4]struct {
+			lbl      string
+			tx, ty   int
+			lx       int
+			rightLbl bool
+		}{
+			{"FL", lt, iy, ix, false}, {"FR", rt, iy, ix + iw, true},
+			{"RL", lt, iy + 3, ix, false}, {"RR", rt, iy + 3, ix + iw, true},
+		} {
+			tyre(pos.tx, pos.ty, t[i])
+			val := fmt.Sprintf("%.0f%%", t[i])
+			if pos.rightLbl {
+				s.TextR(pos.lx, pos.ty, pos.lbl, cDim, Keep, true)
+				s.TextR(pos.lx, pos.ty+1, val, heat(t[i]), Keep, true)
+			} else {
+				s.Text(pos.lx, pos.ty, pos.lbl, cDim, Keep, true)
+				s.Text(pos.lx, pos.ty+1, val, heat(t[i]), Keep, true)
+			}
+		}
+		a0, a1 := lt+6, rt-1
+		mid := (a0 + a1) / 2
+		for xx := a0; xx < a1; xx++ {
+			s.Set(xx, iy+1, '━', axleC, Keep, false)
+			s.Set(xx, iy+3, '━', axleC, Keep, false)
+		}
+		s.Set(mid, iy+1, '┳', axleC, Keep, false)
+		s.Set(mid, iy+2, '┃', axleC, Keep, false)
+		s.Set(mid, iy+3, '┻', axleC, Keep, false)
+		s.TextR(mid-2, iy+2, fmt.Sprintf("avg %.0f%%", avg), cGrey, Keep, false)
+		s.Text(mid+3, iy+2, fmt.Sprintf("peak %.0f%%", peak), cGrey, Keep, false)
+		return
+	}
+
+	// compact: one row per axle
+	row := func(yy int, l, r string, lv, rv float64) {
+		xx := s.Text(ix, yy, l+" ", cDim, Keep, true)
+		xx = s.Text(xx, yy, "▐███▌", heat(lv), Keep, false)
+		s.Text(xx+1, yy, fmt.Sprintf("%.0f%%", lv), heat(lv), Keep, true)
+		xr := s.TextR(ix+iw, yy, " "+r, cDim, Keep, true)
+		xr = s.TextR(xr, yy, "▐███▌", heat(rv), Keep, false)
+		s.TextR(xr-1, yy, fmt.Sprintf("%.0f%%", rv), heat(rv), Keep, true)
+	}
+	row(iy, "FL", "FR", t[0], t[1])
+	mid := fmt.Sprintf("avg %.0f%%  ·  peak %.0f%%", avg, peak)
+	s.Text(ix+(iw-runeLen(mid))/2, iy+1, mid, cGrey, Keep, false)
+	if ih >= 3 {
+		row(iy+2, "RL", "RR", t[2], t[3])
+	}
+}
+
+func (a *App) drawSpeedTrap(s *Screen, x, y, w, h int) {
+	sn := a.snap
+	box(s, x, y, w, h, "SPEED TRAP")
+	if a.drsOn {
+		s.TextR(x+w-2, y, " DRS ", cBlack, cGreen, true)
+	} else {
+		s.TextR(x+w-2, y, " DRS ", cDim, cChip, true)
+	}
+	ix, iy, iw, ih := x+2, y+1, w-4, h-2
+	const lab = 13
+	gx, gw := ix+lab, iw-lab
+	half := ih / 2
+	rx := tail(a.col.RxHist, gw*2)
+	tx := tail(a.col.TxHist, gw*2)
+	scale := 64.0 * 1024
+	for i := range rx {
+		scale = max(scale, rx[i], tx[i])
+	}
+
+	s.Text(ix, iy, "↓ RX", cBlue, Keep, true)
+	s.Text(ix, iy+1, fmtRate(sn.RxRate), cWhite, Keep, true)
+	s.Text(ix, iy+ih-2, "↑ TX", cTeal, Keep, true)
+	s.Text(ix, iy+ih-1, fmtRate(sn.TxRate), cWhite, Keep, true)
+	if ih%2 == 1 {
+		gridRow(s, gx, iy+half, gw, '─')
+		if sn.TopIface != "" && ih >= 5 {
+			s.Text(ix, iy+half, strings.ToLower(sn.TopIface), cDim, Keep, false)
+		}
+	}
+	fr := func(d []float64) []float64 {
+		out := make([]float64, len(d))
+		for i, v := range d {
+			out[i] = v / scale
+		}
+		return out
+	}
+	brailleFill(s, gx, iy, gw, half, fr(rx), true, func(int) Color { return cBlue })
+	brailleFill(s, gx, iy+ih-half, gw, half, fr(tx), false, func(int) Color { return cTeal })
+	boxFoot(s, x, y, w, h, "", "peak "+fmtRate(scale))
+}
+
+func (a *App) drawRaceControl(s *Screen, x, y, w, h int) {
+	box(s, x, y, w, h, "RACE CONTROL")
+	if r := "worst sector " + strings.ToLower(a.flagReason); a.flagReason != "" && runeLen(r)+24 < w {
+		boxRight(s, x, y, w, r, cDim, false)
+	} else if r := strings.ToLower(a.flagReason); a.flagReason != "" && runeLen(r)+24 < w {
+		boxRight(s, x, y, w, r, cDim, false)
+	}
+	ix, iy, iw, ih := x+2, y+1, w-4, h-2
+	if len(a.rc) == 0 {
+		s.Text(ix, iy, "No incidents.", cDim, Keep, false)
+		return
+	}
+	for i := 0; i < ih && i < len(a.rc); i++ {
 		m := a.rc[len(a.rc)-1-i]
-		yy := y + 1 + i
-		x := s.Text(1, yy, m.at.Format("15:04:05"), cGrey, Keep, false)
-		x = s.Text(x+1, yy, fmt.Sprintf("L%-4d", m.lap), cDim, Keep, false)
-		s.Set(x+1, yy, '■', m.color, Keep, false)
+		yy := iy + i
+		xx := s.Text(ix, yy, m.at.Format("15:04:05"), cDim, Keep, false)
+		s.Set(xx+1, yy, '▍', m.color, Keep, false)
+		lap := fmt.Sprintf("L%d", m.lap)
 		fg := cWhite
 		if i > 0 {
 			fg = cGrey
 		}
-		txt := m.text
-		if room := s.w - (x + 3) - 1; utf8.RuneCountInString(txt) > room {
-			txt = string([]rune(txt)[:max(0, room-1)]) + "…"
-		}
-		s.Text(x+3, yy, txt, fg, Keep, i == 0)
+		room := ix + iw - (xx + 3) - len(lap) - 1
+		s.Text(xx+3, yy, trunc(m.text, room), fg, Keep, i == 0)
+		s.TextR(ix+iw, yy, lap, cDim, Keep, false)
 	}
 }
 
+// ---------- footer ----------
+
 func (a *App) drawFooter(s *Screen, y int) {
-	s.Fill(0, y, s.w, 1, cPanel)
-	keys := []struct{ k, label string }{
-		{"Q", "QUIT"}, {"S", "SORT"}, {"K", "KTHREADS"}, {"P", "PAUSE"},
-		{"+/-", fmt.Sprintf("RATE %.2gs", a.interval.Seconds())},
+	keys := [][2]string{
+		{"↑↓", "select"}, {"esc", "leader"}, {"s", "sort"}, {"t", "kthreads"},
+		{"p", "pause"}, {"+/-", "rate"}, {"q", "quit"},
+	}
+	right := a.interval.String()
+	if a.showKernel {
+		right = "kthreads on · " + right
+	}
+	gap := 3
+	if s.w < 100 {
+		gap = 2
 	}
 	x := 1
 	for _, k := range keys {
-		x = s.Text(x, y, " "+k.k+" ", cBlack, cGrey, true)
-		x = s.Text(x+1, y, k.label, cGrey, Keep, false) + 2
+		if x+runeLen(k[0])+runeLen(k[1])+1 > s.w-runeLen(right)-3 {
+			break
+		}
+		x = s.Text(x, y, k[0], cWhite, Keep, true)
+		x = s.Text(x+1, y, k[1], cDim, Keep, false) + gap
 	}
-	if a.paused {
-		s.TextR(s.w-1, y, " PAUSED · VSC ", cBlack, cYellow, true)
-	} else if a.showKernel {
-		s.TextR(s.w-1, y, "KERNEL THREADS ON", cDim, Keep, false)
-	}
+	s.TextR(s.w-1, y, right, cDim, Keep, false)
 }
