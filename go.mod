@@ -1,3 +1,3 @@
-module pitwall
+module github.com/ananthanandanan/pitwall
 
-go 1.27.5
+go 1.22
