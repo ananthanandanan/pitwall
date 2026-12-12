@@ -251,15 +251,16 @@ func readFS() []FSInfo {
 // ---------- processes ----------
 
 type Proc struct {
-	PID     int
-	Comm    string
-	User    string
-	CPU     float64 // percent of one core
-	RSS     uint64
-	Age     float64 // seconds
-	State   byte
-	Threads int
-	Kernel  bool
+	PID       int
+	Comm      string
+	User      string
+	CPU       float64 // percent of one core
+	RSS       uint64
+	Age       float64 // seconds
+	State     byte
+	Threads   int
+	Kernel    bool
+	Container string // short docker id, if the process runs in a container
 }
 
 var userCache = map[uint32]string{}
@@ -331,6 +332,9 @@ func readProcs(uptime float64) map[int]procSample {
 			Age:    uptime - float64(start)/clkTck,
 			Kernel: pid == 2 || ppid == 2,
 		}
+		if !p.Kernel {
+			p.Container = containerOf(e.Name())
+		}
 		if fi, err := os.Stat(dir); err == nil {
 			if sys, ok := fi.Sys().(*syscall.Stat_t); ok {
 				p.User = userName(sys.Uid)
@@ -344,26 +348,29 @@ func readProcs(uptime float64) map[int]procSample {
 // ---------- collector with history ----------
 
 type Snapshot struct {
-	At        time.Time
-	CPU       float64    // total busy %
-	Breakdown [4]float64 // usr sys iowait steal %
-	Cores     []float64
-	Mem       MemInfo
-	Load      [3]float64
-	Running   int
-	Tasks     int
-	Uptime    float64
-	RxRate    float64
-	TxRate    float64
-	TopIface  string
-	ReadRate  float64
-	WriteRate float64
-	FS        []FSInfo
-	Procs     []Proc // all, unsorted
-	NCPU      int
+	At         time.Time
+	CPU        float64    // total busy %
+	Breakdown  [4]float64 // usr sys iowait steal %
+	Cores      []float64
+	Mem        MemInfo
+	Load       [3]float64
+	Running    int
+	Tasks      int
+	Uptime     float64
+	RxRate     float64
+	TxRate     float64
+	TopIface   string
+	ReadRate   float64
+	WriteRate  float64
+	FS         []FSInfo
+	Procs      []Proc // all, unsorted
+	Containers []Container
+	DockerOK   bool
+	NCPU       int
 }
 
 type Collector struct {
+	docker    *DockerWatcher
 	disks     map[string]bool
 	prevAt    time.Time
 	prevAll   cpuTimes
@@ -397,7 +404,7 @@ func push(h []float64, v float64) []float64 {
 
 func NewCollector() *Collector {
 	loadUsers()
-	c := &Collector{disks: wholeDisks()}
+	c := &Collector{disks: wholeDisks(), docker: NewDockerWatcher()}
 	c.Sample() // prime
 	return c
 }
@@ -481,6 +488,8 @@ func (c *Collector) Sample() Snapshot {
 		c.fsCache, c.fsAt = readFS(), now
 	}
 	s.FS = c.fsCache
+
+	s.Containers, s.DockerOK = c.docker.Sample(now)
 
 	procs := readProcs(s.Uptime)
 	for pid, ps := range procs {

@@ -28,7 +28,7 @@ cd pitwall
 pitwall                  # run (1s refresh)
 pitwall -i 500ms         # custom refresh
 pitwall -dump 120x40     # print one frame and exit (handy for testing)
-pitwall -demo            # hide host name, user names and command lines (for screenshots)
+pitwall -demo            # hide host name, user names, command lines and container names (for screenshots)
 ```
 
 ## What you're looking at
@@ -44,7 +44,8 @@ CPU (throttle), memory (ERS), root disk (fuel) and network (speed trap, dot turn
 | **Core traces** | One trace per core, on taller terminals |
 | **Tyres** FL/FR/RL/RR | CPU cores (grouped into quarters on >4 cores), coloured cold blue → red hot, with average and peak |
 | **Speed trap** | RX above, TX below, mirrored (physical + tailscale, excludes lo/docker/veth). On wide terminals |
-| **Race control** | Flag changes, new P1 (≥15% CPU), retirements (busy top-5 process exits), DRS |
+| **Constructors** | Docker containers. Team colour per compose project (or container), state chip (RUN, PIT = paused, BOX = restarting, RET = exited), CPU, memory against its limit, PIDs, disk I/O and network, read from each container's cgroup. Processes inside a container wear its team colour in the timing tower. Hidden when Docker isn't available; needs access to the Docker socket |
+| **Race control** | Flag changes, new P1 (≥15% CPU), retirements (busy top-5 process exits), DRS, and containers starting, pausing, restarting, exiting or being OOM-killed |
 | Flag | Green < 75%, yellow ≥ 75%, red ≥ 92% of worst of CPU (5s avg) / mem / disk; safety car when load > 2× cores |
 
 ## Keys

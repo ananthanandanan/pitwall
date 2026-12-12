@@ -44,11 +44,23 @@ func (a *App) Draw(s *Screen) {
 	if bh >= 26 {
 		cardH = 7
 	}
-	a.drawTower(s, 0, bodyY, L, bh-cardH)
+	// constructors go on the right when it is wide and tall enough, else under the tower
+	conH := a.constructorsHeight()
+	rightCon := conH > 0 && w-L >= 84 && rightAvail(bh)-conH >= 10
+	leftCon := conH > 0 && !rightCon && bh-cardH-conH >= 12
+	towerH := bh - cardH
+	if leftCon {
+		towerH -= conH
+		a.drawConstructors(s, 0, bodyY+towerH, L, conH)
+	}
+	a.drawTower(s, 0, bodyY, L, towerH)
 	if cardH > 0 {
 		a.drawDriver(s, 0, bodyY+bh-cardH, L, cardH)
 	}
-	a.drawRightCol(s, L, bodyY, w-L, bh)
+	if !rightCon {
+		conH = 0
+	}
+	a.drawRightCol(s, L, bodyY, w-L, bh, conH)
 	a.drawFooter(s, h-1)
 }
 
@@ -437,7 +449,7 @@ func (a *App) drawTower(s *Screen, x, y, w, h int) {
 				s.Set(arrX, yy, '▾', cRed, Keep, true)
 			}
 		}
-		s.Set(barX, yy, '▌', teamColor(p.User), Keep, false)
+		s.Set(barX, yy, '▌', a.processTeam(p), Keep, false)
 		codeFg := cWhite
 		if sel {
 			codeFg = 0xffffff
@@ -504,7 +516,7 @@ func (a *App) drawDriver(s *Screen, x, y, w, h int) {
 	}
 	ix, iw, iy := x+2, w-4, y+1
 
-	xx := s.Text(ix, iy, " "+driverCode(p.Comm)+" ", cBlack, teamColor(p.User), true)
+	xx := s.Text(ix, iy, " "+driverCode(p.Comm)+" ", cBlack, a.processTeam(p), true)
 	xx = s.Text(xx+1, iy, trunc(p.Comm, iw/2), cWhite, Keep, true)
 	s.Text(xx+1, iy, fmt.Sprintf("#%d", p.PID), cDim, Keep, false)
 	letter, tc := compound(p.Age)
@@ -520,7 +532,11 @@ func (a *App) drawDriver(s *Screen, x, y, w, h int) {
 		if a.demo && user != "root" {
 			user = "user"
 		}
-		s.Text(ix, iy+1, trunc(fmt.Sprintf("team %s · %s · %d threads", user, st, p.Threads), iw), cGrey, Keep, false)
+		team := "team " + user
+		if c, ok := a.containerByID(p.Container); ok {
+			team = fmt.Sprintf("constructor %s · user %s", a.cName(c), user)
+		}
+		s.Text(ix, iy+1, trunc(fmt.Sprintf("%s · %s · %d threads", team, st, p.Threads), iw), cGrey, Keep, false)
 	}
 	if h-2 >= 3 {
 		cmd := readCmdline(p.PID)
@@ -546,13 +562,24 @@ func (a *App) drawDriver(s *Screen, x, y, w, h int) {
 
 // ---------- right column ----------
 
-func (a *App) drawRightCol(s *Screen, x, y, w, h int) {
-	rc := max(4, min(h/4, 10))
-	tyreH := 7
+func rightSizes(h int) (rc, tyreH int) {
+	rc = max(4, min(h/4, 10))
+	tyreH = 7
 	if h < 22 {
 		tyreH = 5
 	}
-	avail := h - tyreH - rc
+	return
+}
+
+// rows left for telemetry, core traces and constructors
+func rightAvail(h int) int {
+	rc, tyreH := rightSizes(h)
+	return h - tyreH - rc
+}
+
+func (a *App) drawRightCol(s *Screen, x, y, w, h, conH int) {
+	_, tyreH := rightSizes(h)
+	avail := rightAvail(h) - conH
 	tele, cores := avail, 0
 	if avail >= 20 && len(a.snap.Cores) > 0 {
 		tele = avail * 55 / 100
@@ -564,6 +591,10 @@ func (a *App) drawRightCol(s *Screen, x, y, w, h int) {
 	if cores > 0 {
 		a.drawCoreTraces(s, x, row, w, cores)
 		row += cores
+	}
+	if conH > 0 {
+		a.drawConstructors(s, x, row, w, conH)
+		row += conH
 	}
 	if w >= 84 {
 		tw := max(44, w*45/100)
@@ -901,4 +932,162 @@ func (a *App) drawFooter(s *Screen, y int) {
 		x = s.Text(x+1, y, k[1], cDim, Keep, false) + gap
 	}
 	s.TextR(s.w-1, y, right, cDim, Keep, false)
+}
+
+// ---------- constructors (docker) ----------
+
+func (a *App) constructorsHeight() int {
+	if !a.snap.DockerOK {
+		return 0
+	}
+	n := len(a.snap.Containers)
+	if n == 0 {
+		return 3
+	}
+	return min(n, 8) + 3
+}
+
+var containerChips = map[string]struct {
+	txt    string
+	fg, bg Color
+}{
+	"running":    {" RUN ", cBlack, cGreen},
+	"paused":     {" PIT ", cBlack, cYellow},
+	"restarting": {" BOX ", cBlack, cOrange},
+	"exited":     {" RET ", cGrey, cChip},
+	"dead":       {" DNF ", cWhite, cRed},
+	"created":    {" GRD ", cGrey, cChip},
+}
+
+func (a *App) drawConstructors(s *Screen, x, y, w, h int) {
+	cs := a.snap.Containers
+	running := 0
+	for _, c := range cs {
+		if c.State == "running" {
+			running++
+		}
+	}
+	title := "CONSTRUCTORS · DOCKER"
+	if w < 50 {
+		title = "CONSTRUCTORS"
+	}
+	box(s, x, y, w, h, title)
+	sub := fmt.Sprintf("%d on track · %d total", running, len(cs))
+	if runeLen(title)+runeLen(sub)+10 > w {
+		sub = fmt.Sprintf("%d/%d", running, len(cs))
+	}
+	boxRight(s, x, y, w, sub, cDim, false)
+	ix, iy, iw := x+2, y+1, w-4
+	if len(cs) == 0 {
+		s.Text(ix, iy, "No containers on the grid.", cDim, Keep, false)
+		return
+	}
+
+	// columns, right to left; wider panels get more of them
+	type col struct {
+		name  string
+		width int
+		min   int // panel inner width needed to show it
+	}
+	memW := 7
+	for _, c := range cs {
+		if c.MemMax > 0 {
+			memW = 15
+		}
+	}
+	cols := []col{
+		{"NET ↓↑", 17, 104}, {"I/O", 9, 92}, {"PIDS", 5, 70},
+		{"MEM", memW, 0}, {"CPU", 6, 0}, {"", 9, 60}, // "" = cpu meter
+	}
+	var shown []col
+	used := 0
+	for _, c := range cols {
+		if iw >= c.min {
+			shown = append(shown, c)
+			used += c.width + 1
+		}
+	}
+	nameX := ix + 2
+	chipX := ix + iw - used - 5
+	nameW := chipX - 1 - nameX
+	showImage := nameW >= 34
+
+	// header
+	s.Text(nameX, iy, "CAR", cDim, Keep, false)
+	xr := ix + iw
+	for _, c := range shown {
+		if c.name != "" {
+			s.TextR(xr, iy, c.name, cDim, Keep, false)
+		}
+		xr -= c.width + 1
+	}
+
+	for i, c := range cs {
+		if i >= h-3 {
+			break
+		}
+		yy := iy + 1 + i
+		live := c.State == "running" || c.State == "paused"
+		s.Set(ix, yy, '▌', teamColor("ctr:"+a.cTeam(c)), Keep, false)
+		name := a.cName(c)
+		nfg := cWhite
+		if !live {
+			nfg = cDim
+		}
+		nx := s.Text(nameX, yy, trunc(name, nameW), nfg, Keep, true)
+		if showImage {
+			extra := shortImage(c.Image)
+			if c.Ports != "" && !a.demo {
+				extra += " · :" + c.Ports
+			}
+			if room := nameX + nameW - nx - 2; room > 6 {
+				s.Text(nx+2, yy, trunc(extra, room), cDim, Keep, false)
+			}
+		}
+		chip, ok := containerChips[c.State]
+		if !ok {
+			chip = containerChips["created"]
+			chip.txt = " " + strings.ToUpper(trunc(c.State, 3)) + " "
+		}
+		s.Text(chipX, yy, chip.txt, chip.fg, chip.bg, true)
+
+		xr := ix + iw
+		for _, col := range shown {
+			if !live {
+				if col.name == "MEM" {
+					s.TextR(xr, yy, trunc(strings.ToLower(c.Status), col.width), cDim, Keep, false)
+				}
+				xr -= col.width + 1
+				continue
+			}
+			switch col.name {
+			case "NET ↓↑":
+				s.TextR(xr, yy, fmtRate(c.Rx)+" "+fmtRate(c.Tx), cGrey, Keep, false)
+			case "I/O":
+				s.TextR(xr, yy, fmtRate(c.IO), cGrey, Keep, false)
+			case "PIDS":
+				s.TextR(xr, yy, fmt.Sprint(c.PIDs), cGrey, Keep, false)
+			case "MEM":
+				txt := fmtBytes(c.Mem)
+				fg := cWhite
+				if c.MemMax > 0 {
+					txt += " / " + fmtBytes(c.MemMax)
+					fg = heat(pctOf(c.Mem, c.MemMax))
+				}
+				s.TextR(xr, yy, txt, fg, Keep, false)
+			case "CPU":
+				fg := cWhite
+				if c.CPU < 0.05 {
+					fg = cDim
+				}
+				s.TextR(xr, yy, fmt.Sprintf("%.1f%%", c.CPU), fg, Keep, true)
+			case "":
+				meter(s, xr-col.width+1, yy, col.width-1, min(100, c.CPU))
+			}
+			xr -= col.width + 1
+		}
+	}
+	if extra := len(cs) - (h - 3); extra > 0 {
+		boxFoot(s, x, y, w, h, fmt.Sprintf("+%d more", extra), "")
+	}
 }

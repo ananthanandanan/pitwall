@@ -174,6 +174,12 @@ type App struct {
 	off    int
 	phist  map[int][]float64
 
+	// docker: last known state per container, for race control
+	cstate    map[string]string
+	coom      map[string]uint64
+	cname     map[string]string
+	cbaseline bool
+
 	// tower geometry from the last draw, for mouse hit-testing
 	towerY0, towerRows, towerX0, towerX1 int
 }
@@ -188,6 +194,9 @@ func NewApp(interval time.Duration) *App {
 		arrows:   map[int]arrow{},
 		topPIDs:  map[int]Proc{},
 		phist:    map[int][]float64{},
+		cstate:   map[string]string{},
+		coom:     map[string]uint64{},
+		cname:    map[string]string{},
 	}
 	return a
 }
@@ -302,7 +311,96 @@ func (a *App) Tick() {
 	a.raceControl()
 }
 
+// display name for a container (demo mode shows the image name instead)
+func (a *App) cName(c Container) string {
+	if a.demo {
+		n, _, _ := strings.Cut(shortImage(c.Image), ":")
+		return n
+	}
+	return c.Name
+}
+
+func (a *App) cTeam(c Container) string {
+	if a.demo {
+		return a.cName(c)
+	}
+	return c.Team
+}
+
+func (a *App) containerByID(id string) (Container, bool) {
+	for _, c := range a.snap.Containers {
+		if c.ID == id {
+			return c, true
+		}
+	}
+	return Container{}, false
+}
+
+// processTeam is the colour of the process's constructor: its container's
+// team when it runs in one, otherwise its user.
+func (a *App) processTeam(p Proc) Color {
+	if p.Container != "" {
+		if c, ok := a.containerByID(p.Container); ok {
+			return teamColor("ctr:" + a.cTeam(c))
+		}
+	}
+	return teamColor(p.User)
+}
+
+func (a *App) dockerControl() {
+	s := a.snap
+	if !s.DockerOK {
+		return
+	}
+	seen := map[string]bool{}
+	for _, c := range s.Containers {
+		seen[c.FullID] = true
+		name := a.cName(c)
+		prev, known := a.cstate[c.FullID]
+		if a.cbaseline {
+			switch {
+			case !known && c.State == "running":
+				a.say(cTeal, "NEW CONSTRUCTOR ON TRACK · %s (%s)", name, shortImage(c.Image))
+			case known && prev != c.State:
+				switch c.State {
+				case "running":
+					if prev == "paused" {
+						a.say(cGreen, "%s LEAVES THE PITS", strings.ToUpper(name))
+					} else {
+						a.say(cTeal, "%s BACK ON TRACK", strings.ToUpper(name))
+					}
+				case "paused":
+					a.say(cYellow, "%s IN THE PITS · PAUSED", strings.ToUpper(name))
+				case "restarting":
+					a.say(cOrange, "BOX BOX · %s RESTARTING", strings.ToUpper(name))
+				case "exited", "dead":
+					a.say(cGrey, "%s RETIRED · %s", strings.ToUpper(name), strings.ToLower(c.Status))
+				}
+			}
+			if c.OOMKills > a.coom[c.FullID] {
+				a.say(cRed, "OOM KILL · %s HIT ITS MEMORY LIMIT", strings.ToUpper(name))
+			}
+		}
+		a.cstate[c.FullID] = c.State
+		a.coom[c.FullID] = c.OOMKills
+		a.cname[c.FullID] = name
+	}
+	for id, st := range a.cstate {
+		if !seen[id] {
+			// removed outright (e.g. docker run --rm) while still on track
+			if st == "running" || st == "paused" || st == "restarting" {
+				a.say(cGrey, "%s RETIRED · REMOVED FROM THE GRID", strings.ToUpper(a.cname[id]))
+			}
+			delete(a.cstate, id)
+			delete(a.coom, id)
+			delete(a.cname, id)
+		}
+	}
+	a.cbaseline = true
+}
+
 func (a *App) raceControl() {
+	a.dockerControl()
 	s := a.snap
 	alive := map[int]bool{}
 	for _, p := range s.Procs {
