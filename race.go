@@ -156,6 +156,7 @@ type App struct {
 	interval   time.Duration
 	lap        int
 	host       string
+	demo       bool // hide host, user names and command lines
 
 	flag       Flag
 	flagReason string

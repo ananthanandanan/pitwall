@@ -516,11 +516,15 @@ func (a *App) drawDriver(s *Screen, x, y, w, h int) {
 		st = string(p.State)
 	}
 	if h-2 >= 2 {
-		s.Text(ix, iy+1, trunc(fmt.Sprintf("team %s · %s · %d threads", p.User, st, p.Threads), iw), cGrey, Keep, false)
+		user := p.User
+		if a.demo && user != "root" {
+			user = "user"
+		}
+		s.Text(ix, iy+1, trunc(fmt.Sprintf("team %s · %s · %d threads", user, st, p.Threads), iw), cGrey, Keep, false)
 	}
 	if h-2 >= 3 {
 		cmd := readCmdline(p.PID)
-		if cmd == "" {
+		if a.demo || cmd == "" {
 			cmd = "[" + p.Comm + "]"
 		}
 		s.Text(ix, iy+2, trunc(cmd, iw), cDim, Keep, false)

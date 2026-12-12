@@ -28,6 +28,7 @@ cd pitwall
 pitwall                  # run (1s refresh)
 pitwall -i 500ms         # custom refresh
 pitwall -dump 120x40     # print one frame and exit (handy for testing)
+pitwall -demo            # hide host name, user names and command lines (for screenshots)
 ```
 
 ## What you're looking at

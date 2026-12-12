@@ -16,9 +16,13 @@ var rates = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time
 func main() {
 	interval := flag.Duration("i", time.Second, "refresh interval")
 	dump := flag.String("dump", "", "render one frame at WxH to stdout and exit, e.g. -dump 120x40")
+	demo := flag.Bool("demo", false, "hide identifying details (host name, user names, command lines), for screenshots")
 	flag.Parse()
 
 	app := NewApp(*interval)
+	if *demo {
+		app.demo, app.host = true, "DEMO"
+	}
 
 	if *dump != "" {
 		var w, h int
